@@ -1,0 +1,22 @@
+# Keeps SHA-pinned GitHub Actions and npm dependencies current.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      angular:
+        patterns: ["@angular/*", "@angular-devkit/*", "@schematics/angular"]
+      dev-dependencies:
+        dependency-type: development
+        exclude-patterns: ["@angular/*", "@angular-devkit/*", "@schematics/angular"]

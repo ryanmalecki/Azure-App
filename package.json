@@ -14,7 +14,14 @@
   "scripts": {
     "build": "npm run build -w @emp/shared && npm run build -w @emp/web",
     "start": "npm run start -w @emp/web --",
-    "lint": "npm run lint -w @emp/shared && npm run lint -w @emp/web",
-    "test": "npm run test -w @emp/web --"
+    "lint": "npm run lint -w @emp/shared && npm run lint -w @emp/web && eslint -c e2e/eslint.config.mjs e2e",
+    "typecheck": "npm run typecheck -w @emp/shared && npm run typecheck -w @emp/web && tsc -p e2e/tsconfig.json",
+    "test": "npm run test -w @emp/shared && npm run test -w @emp/web",
+    "e2e": "playwright test -c e2e/playwright.config.ts",
+    "test:integration": "echo \"no integration tests until Phase 5A\""
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^24.19.4"
   }
 }

@@ -16,7 +16,7 @@ import { DevRoleProvider } from './dev-role-provider';
       <label class="dev-role-switcher" title="Development builds only. Not present in production.">
         <span class="dev-role-switcher__tag">DEV ONLY</span>
         Role
-        <select [value]="current()" (change)="onChange($event)" aria-label="Development role switcher">
+        <select [value]="current()" (change)="onChange($event)" aria-label="Development role switcher" data-testid="dev-role-switcher">
           @for (role of roles; track role) {
             <option [value]="role">{{ labels[role] }}</option>
           }

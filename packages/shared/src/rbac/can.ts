@@ -44,6 +44,8 @@ export function canWrite(roles: readonly string[], fieldKey: string): boolean {
 }
 
 export function can(roles: readonly string[], action: Action): boolean {
+  // Deny by default: an unknown action (or a prototype key such as "constructor") grants nothing.
+  if (!Object.hasOwn(ACTION_PERMISSIONS, action)) return false;
   const allowed = ACTION_PERMISSIONS[action];
   return roles.some((r) => isRole(r) && allowed.includes(r));
 }
