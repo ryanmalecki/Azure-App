@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **DRAFT for approval (Phase 1 gate), revision 4: upload semantics finalized (auto soft-delete/restore), feed moved into Phase 9** |
+| Status | **DRAFT for approval (Phase 1 gate), revision 5: Field Registry `systemClass` documented** |
 | Owner | architect agent |
 | Companion docs | [ROADMAP.md](./ROADMAP.md), [PHASE_PROMPTS.md](./PHASE_PROMPTS.md) |
 | Last updated | 2026-12-04 |
@@ -19,6 +19,7 @@
 >   - No second approver for privileged grants.
 >   - No row-level scoping.
 >   - **The automated feed moves into Phase 9** (9A feed, 9B reports + production readiness). Phase 10 is removed.
+> - **Revision 5:** Field Registry `systemClass` (added in Phase 2 implementation) documented.
 
 ---
 
@@ -69,7 +70,7 @@ A web app for HR staff to view employee records loaded from HR data uploads, and
 | API | **Linked Function App from Phase 5** (Node 22/TS, managed identity), also hosting queue and Event Grid ingestion workers |
 | Database | **Azure SQL**, Entra-only. Identity tables from Phase 5; employee + upload tables from Phase 8 |
 | Change tracking | **Explicit `EmployeeChangeLog`**, linked to `UploadBatch` for upload-caused changes |
-| Extensible fields | Developer-added columns + **Field Registry** (`source`, `includeInUploadHash`) |
+| Extensible fields | Developer-added columns + **Field Registry** (`source`, `sensitivity`, `systemClass` for system fields, `includeInUploadHash`) |
 | Employee lifecycle | **Created, updated, soft-deleted, and restored only by Full uploads** (manual or feed). Delta uploads only add/update. UI delete/restore exists as a manual override that the next Full upload supersedes (Q45) |
 | Ingestion | One pipeline: receive → scan → parse → validate → match → hash + diff → preview → apply (one transaction) → audit |
 | Change hash | HMAC-SHA256 over a canonical serialization of **all upload-sourced fields** (Q33, resolved), stored on `Employee` |
@@ -215,18 +216,18 @@ erDiagram
         date HireDate "UPLOAD"
         nvarchar PreferredName "APP sample"
         date NextReviewDate "APP sample"
-        binary UploadHash "32 bytes HMAC, CONFIDENTIAL"
+        binary UploadHash "32 bytes HMAC, SYSTEM secret"
         tinyint UploadHashVersion
-        bigint LastUploadBatchId "FK: last batch that changed or confirmed the row"
-        bigint LastSeenUploadBatchId "FK: last FULL batch containing the row"
-        bit IsDeleted "soft delete"
-        varchar DeletionSource "NULL | UI | Upload | Feed"
-        bigint DeletedByUploadBatchId "FK nullable, set when an upload deleted the row"
-        datetime2 DeletedAtUtc
-        datetime2 CreatedAtUtc
-        nvarchar CreatedBy
-        datetime2 UpdatedAtUtc
-        nvarchar UpdatedBy
+        bigint LastUploadBatchId "FK: last batch that changed or confirmed the row; SYSTEM lifecycle"
+        bigint LastSeenUploadBatchId "FK: last FULL batch containing the row; not in registry"
+        bit IsDeleted "soft delete; SYSTEM lifecycle"
+        varchar DeletionSource "NULL | UI | Upload | Feed; SYSTEM lifecycle"
+        bigint DeletedByUploadBatchId "FK nullable; SYSTEM lifecycle"
+        datetime2 DeletedAtUtc "SYSTEM lifecycle"
+        datetime2 CreatedAtUtc "SYSTEM audit"
+        nvarchar CreatedBy "SYSTEM audit"
+        datetime2 UpdatedAtUtc "SYSTEM audit"
+        nvarchar UpdatedBy "SYSTEM audit"
         rowversion RowVer
     }
 
@@ -312,8 +313,9 @@ erDiagram
 
 **Notes: employee data (Phase 8)**
 - **Employee ID** comes only from uploads. It's the match key, canonical uppercase `^[A-Z0-9-]{1,20}$`, and immutable (Q4, Q37).
-- **Field source:** upload fields are written only by `ingestion/apply.ts`. App fields are written only by `PUT /api/employees/{id}` (`employee-writer.ts`).
-- **Soft delete (revision 4).** `IsDeleted` is set either by a **Full upload in which the row is missing** (`DeletionSource='Upload'|'Feed'`, `DeletedByUploadBatchId` set), or by a manual UI delete (`DeletionSource='UI'`). **Revision 3's `MissingFromUploadSinceUtc` flag is removed, not repurposed:** the "missing" state is now the soft-deleted state, and `DeletionSource` plus `DeletedByUploadBatchId` record which batch caused it. `LastSeenUploadBatchId` is kept for diagnostics.
+- **Field source:** upload fields are written only by `ingestion/apply.ts`. App fields are written only by `PUT /api/employees/{id}` (`employee-writer.ts`). System fields are server-managed, and their visibility is set by their `systemClass` (Section 4.4).
+- **Soft delete (revision 4).** `IsDeleted` is set either by a **Full upload in which the row is missing** (`DeletionSource='Upload'|'Feed'`, `DeletedByUploadBatchId` set), or by a manual UI delete (`DeletionSource='UI'`). **Revision 3's `MissingFromUploadSinceUtc` flag is removed, not repurposed:** the "missing" state is now the soft-deleted state, and `DeletionSource` plus `DeletedByUploadBatchId` record which batch caused it.
+- **`LastSeenUploadBatchId`** is kept for diagnostics. It's **not a Field Registry entry**, so under deny-by-default it's never exposed by the API.
 - Salary `decimal(12,2)`, `CHECK > 0`. It's required in the template (Section 4.5.4); the column stays nullable only for future non-upload records.
 - Hard purge: none (Q16).
 
@@ -333,6 +335,7 @@ erDiagram
 - **One transaction per applied batch** (inserts, updates, deletes, restores, change log, hashes, counts, status). One transaction per grid request.
 - Write-path tests: only `ingestion/apply.ts` writes upload fields and upload-caused `IsDeleted`; only `employee-writer.ts` writes app fields and UI delete/restore.
 - `DENY UPDATE, DELETE` on `EmployeeChangeLog`.
+- Change-log rows are filtered by the same field permissions as the grid. A `FieldKey` of class `system.lifecycle` (e.g. `isDeleted`) is visible only to H/S.
 
 **Indexes:** `EmployeeChangeLog (EmployeeId, ChangedAtUtc)`, `(FieldKey, ChangedAtUtc)`, `(EmployeeId, FieldKey, ChangedAtUtc DESC)`, `(UploadBatchId)`; `UploadRow (UploadBatchId, Action)`, `(UploadBatchId, EmployeeId)`; `Employee (IsDeleted)`.
 
@@ -354,13 +357,20 @@ erDiagram
 
 The options table is unchanged from revision 3. **Decision: A, developer-added columns + Field Registry.** **Why:** rare changes, salary-grade permissions, and a versioned upload template and hash field set, all of which need reviewed code.
 
+**Field Registry attributes** (source of truth: `packages/shared/src/fields/field-def.ts`):
+
 ```ts
+type FieldSource      = 'upload' | 'app' | 'system';
+type FieldSensitivity = 'internal' | 'confidential';
+type SystemFieldClass = 'audit' | 'lifecycle' | 'secret';   // revision 5
+
 interface FieldDef {
   key: string; label: string;
   dataType: 'string' | 'decimal' | 'date' | 'boolean';
-  sensitivity: 'internal' | 'confidential';
-  source: 'upload' | 'app' | 'system';
-  includeInUploadHash?: boolean;   // default = (source === 'upload'); Q33 resolved: all upload fields
+  sensitivity: FieldSensitivity;
+  source: FieldSource;
+  systemClass?: SystemFieldClass;  // REQUIRED when source === 'system'
+  includeInUploadHash?: boolean;   // default = (source === 'upload'); upload fields only (Q33: all upload fields)
   templateHeader?: string;         // exact header in template EMP-v1 (upload fields only)
   caseInsensitive?: boolean;
   scale?: number;
@@ -369,21 +379,39 @@ interface FieldDef {
 }
 ```
 
-| Key | Source | Template header | Hash | Sensitivity |
-|---|---|---|---|---|
-| `employeeId` | upload (key) | `EmployeeId` | yes | internal |
-| `firstName` | upload | `FirstName` | yes | internal |
-| `lastName` | upload | `LastName` | yes | internal |
-| `salary` | upload | `Salary` | yes | confidential |
-| `hireDate` | upload | `HireDate` | yes | internal |
-| `preferredName` | app | n/a | no | internal |
-| `nextReviewDate` | app | n/a | no | internal |
-| `isDeleted`, `deletionSource`, `deletedAtUtc`, `deletedByUploadBatchId`, `lastUploadBatchId`, `createdAtUtc`, `createdBy`, `updatedAtUtc`, `updatedBy` | system | n/a | no | internal |
-| `uploadHash` | system | n/a | no | confidential, never exposed |
+**`systemClass` (added in the Phase 2 implementation).** `source` + `sensitivity` can't express the three different audiences that §8.3 gives server-managed fields, so system fields carry an explicit visibility class:
+
+| `systemClass` | Meaning | Audience | Permission class |
+|---|---|---|---|
+| `audit` | Created/updated stamps | **Readable by all roles** | `system.audit` |
+| `lifecycle` | Soft-delete state and upload-batch metadata | **HR Admin and System Admin only** | `system.lifecycle` |
+| `secret` | Internal values such as the change hash | **Never exposed** through the API, UI, logs, or exports, to any role | `system.secret` |
+
+**Permission class resolution** (`permission-matrix.ts`, `permissionClassOf`):
+- upload/app fields → `<source>.<sensitivity>` (e.g. `upload.confidential`, `app.internal`);
+- system fields → `system.<systemClass>`.
+
+**A system field without `systemClass` resolves to no class and is denied to everyone.** `systemClass` is only consulted for `source === 'system'`; for upload/app fields, `sensitivity` decides.
+
+**Registry content** (mirrors `packages/shared/src/fields/registry.ts`):
+
+| Key | Source | System class | Template header | Hash | Sensitivity | Permission class |
+|---|---|---|---|---|---|---|
+| `employeeId` | upload (key) | n/a | `EmployeeId` | yes | internal | `upload.internal` |
+| `firstName` | upload | n/a | `FirstName` | yes | internal | `upload.internal` |
+| `lastName` | upload | n/a | `LastName` | yes | internal | `upload.internal` |
+| `salary` | upload | n/a | `Salary` | yes | confidential | `upload.confidential` |
+| `hireDate` | upload | n/a | `HireDate` | yes | internal | `upload.internal` |
+| `preferredName` | app | n/a | n/a | no | internal | `app.internal` |
+| `nextReviewDate` | app | n/a | n/a | no | internal | `app.internal` |
+| `createdAtUtc`, `createdBy`, `updatedAtUtc`, `updatedBy` | system | **audit** | n/a | no | internal | `system.audit` |
+| `isDeleted`, `deletionSource`, `deletedAtUtc`, `deletedByUploadBatchId`, `lastUploadBatchId` | system | **lifecycle** | n/a | no | internal | `system.lifecycle` |
+| `uploadHash` | system | **secret** | n/a | no | confidential | `system.secret` |
 
 **Rules (unit-tested):**
 - Every entry declares `sensitivity` and `source`.
-- An unmapped entry is denied to all roles.
+- **Every `source: 'system'` entry declares `systemClass`; otherwise it's denied to all roles.**
+- An entry with no permission class is denied to all roles.
 - Hash flags are allowed only on upload fields.
 - Every upload field has a `templateHeader`.
 - Changing hash fields or rules without bumping `HASH_VERSION` fails a test.
@@ -469,7 +497,7 @@ Unchanged from revision 3:
 - **Fields:** all `source: 'upload'` fields (`employeeId`, `firstName`, `lastName`, `salary`, `hireDate`).
 - **Canonicalization:** byte-wise key order. Strings NFC + trim + collapse internal whitespace, case preserved (employee ID uppercase). Empty = null. Decimals as decimals at registry scale (`85000.00`). Dates `YYYY-MM-DD` with no time-zone conversion. Booleans `true`/`false`.
 - **Serialization:** `"v<N>\n"` + `key=<byteLength>:<value>\n` per field (`~` for null). UTF-8, no BOM.
-- **Algorithm:** **HMAC-SHA256** with a per-environment Key Vault key (Q44 open, default HMAC), stored as `binary(32)`. Never exposed via API, logs, or exports. An unsalted SHA-256 over salary is brute-forceable from visible fields.
+- **Algorithm:** **HMAC-SHA256** with a per-environment Key Vault key (Q44 open, default HMAC), stored as `binary(32)`. The registry entry `uploadHash` has `systemClass: 'secret'`, so it's never exposed via API, UI, logs, or exports. An unsalted SHA-256 over salary is brute-forceable from visible fields.
 - **Storage:** `Employee.UploadHash` + `UploadHashVersion`; `UploadRow.IncomingHash`/`PreviousHash`. No per-field hashes.
 - **Use:** equal hash and version → `UNCHANGED` (fast skip). Otherwise a field diff writes change-log rows. The change log is authoritative. For `RESTORE`, the hash is compared as usual to decide which `U` rows accompany the `R` row.
 - **Version change:** lazy rehash (Q38 open, default lazy).
@@ -545,7 +573,7 @@ Unchanged: staging is a separate SWA resource; merge to `main` deploys to stagin
 
 | Layer | Approach |
 |---|---|
-| Unit | Fakes; canonicalization/hash golden files; parser fixtures; template header tests; **mode/guard logic** (partial-file, deletion threshold, delta never deletes) |
+| Unit | Fakes; canonicalization/hash golden files; parser fixtures; template header tests; **mode/guard logic** (partial-file, deletion threshold, delta never deletes); **registry rules incl. `systemClass` required for system fields** |
 | Integration | SQL container + Azurite: insert/update/unchanged/**delete/restore**/rejected; all-or-nothing; change log linked to batch; typed-confirmation enforcement; superseded; concurrent apply; duplicate file; feed adapter (filename/mode checks, thresholds → Held) |
 | Frontend | API mocked |
 | Staging | Synthetic upload sequences (initial → changes → removals → reappearance); EICAR quarantine; feed drop (9A) |
@@ -557,12 +585,12 @@ Unchanged: staging is a separate SWA resource; merge to `main` deploys to stagin
 ### 8.1 Principles
 
 1. The API is the only real enforcement point; UI hiding is cosmetic.
-2. Deny by default.
+2. Deny by default. That includes any field without a permission class, such as a system field missing `systemClass`.
 3. Identity from `x-ms-client-principal`; roles from the database (≤ 60 s API cache). The feed MI holds no user role, only an ingestion capability.
 4. Field-level checks on read and write. **Upload-sourced fields can't be written via the API by any role** (403 `upload_sourced_field`).
 5. Multiple roles = union (Q22, resolved).
 6. **No row-level scoping:** all roles see all employees, filtered by field only (Q10, resolved).
-7. One matrix + registry in `packages/shared`.
+7. One matrix + registry in `packages/shared`. Field access is defined **per permission class** (`upload.*`, `app.*`, `system.<systemClass>`), never per individual field.
 
 ### 8.2 Roles
 
@@ -577,19 +605,20 @@ Unchanged: staging is a separate SWA resource; merge to `main` deploys to stagin
 
 ### 8.3 Field permissions
 
-Legend: **R** read · **RW** edit in grid/API · **U** changed only via upload (H/S) · **—** hidden.
+Legend: **R** read · **RW** edit in grid/API · **U** changed only via upload (H/S, through the `upload.manage` action; in code the field class is "read") · **—** hidden.
 
-| Field | Source | Viewer | Editor | HR Admin | System Admin |
-|---|---|---|---|---|---|
-| `employeeId`, `firstName`, `lastName`, `hireDate` | upload | R | R | R · U | R · U |
-| `salary` (confidential) | upload | — | — | R · U | R · U |
-| `preferredName`, `nextReviewDate` | app | R | RW | RW | RW |
-| `createdAtUtc`, `createdBy`, `updatedAtUtc`, `updatedBy` | system | R | R | R | R |
-| `isDeleted`, `deletionSource`, `deletedAtUtc`, `deletedByUploadBatchId`, `lastUploadBatchId`, deleted rows | system | — | — | R | R |
-| `uploadHash` | system | — | — | — | — |
-| Future app internal / confidential | app | R / — | RW / — | RW / RW | RW / RW |
-| Future upload internal / confidential | upload | R / — | R / — | R·U / R·U | R·U / R·U |
-| Unclassified | n/a | — | — | — | — |
+| Field | Source | Permission class | Viewer | Editor | HR Admin | System Admin |
+|---|---|---|---|---|---|---|
+| `employeeId`, `firstName`, `lastName`, `hireDate` | upload | `upload.internal` | R | R | R · U | R · U |
+| `salary` | upload | `upload.confidential` | — | — | R · U | R · U |
+| `preferredName`, `nextReviewDate` | app | `app.internal` | R | RW | RW | RW |
+| `createdAtUtc`, `createdBy`, `updatedAtUtc`, `updatedBy` | system | **`system.audit`** | R | R | R | R |
+| `isDeleted`, `deletionSource`, `deletedAtUtc`, `deletedByUploadBatchId`, `lastUploadBatchId` (and deleted rows via `includeDeleted`) | system | **`system.lifecycle`** | — | — | R | R |
+| `uploadHash` | system | **`system.secret`** | — | — | — | — (never exposed through API, UI, logs, exports) |
+| *Future app field, internal / confidential* | app | `app.internal` / `app.confidential` | R / — | RW / — | RW / RW | RW / RW |
+| *Future upload field, internal / confidential* | upload | `upload.internal` / `upload.confidential` | R / — | R / — | R·U / R·U | R·U / R·U |
+| *Future system field* | system | `system.audit` / `system.lifecycle` / `system.secret`, per its `systemClass` | per class | per class | per class | per class |
+| *Unclassified field* (incl. a system field with no `systemClass`) | any | none | — | — | — | — |
 
 **Q43, resolved:** System Admin's (and HR Admin's) salary "edit" means **through uploads**. **Nobody edits salary in the grid.** Upload-sourced fields are read-only inline for all roles (confirmed). What each role can edit inline:
 - **Viewer:** nothing.
@@ -625,6 +654,8 @@ This is unchanged from revision 3, and the flowchart there still applies:
 6. Validators (422); `If-Match` (428/412).
 7. Transaction with change log.
 
+Read projection uses `permissionClassOf(field)`. A field is included only if its class grants `read` or `write` to one of the caller's roles; `system.secret` fields are therefore never projected.
+
 **Additions:** `POST /api/uploads/{id}/apply` returns **422 `deletion_confirmation_required`** if the batch requires confirmation and `confirmDeletionCount` is absent or ≠ `RowsDeleted`. The feed worker isn't an HTTP route; it runs under the feed MI with EXECUTE on ingestion procedures only. Test obligations now include delete/restore auditing and the typed-confirmation check.
 
 ### 8.6 Static route rules
@@ -642,7 +673,7 @@ This is unchanged from revision 3, and the flowchart there still applies:
 | POST | `/api/auth/roles` | `rolesSource` | (platform) | 5 |
 | GET | `/api/health` | Liveness + DB (+ storage 8) | S | 5 |
 | GET | `/api/me` | Identity, DB roles, permissions | V E H S | 7 |
-| GET | `/api/metadata/fields` | Registry incl. `source`, `canWrite` | V E H S | 7 |
+| GET | `/api/metadata/fields` | Readable registry entries incl. `source`, `systemClass`, `canWrite` (never `secret` entries) | V E H S | 7 |
 | GET | `/api/employees` | List (`includeDeleted` H/S) | V E H S | 7 |
 | GET | `/api/employees/{id}` | Single + ETag | V E H S | 7 |
 | PUT | `/api/employees/{id}` | App fields only; upload fields → 403 | E H S | 7 (audited 8) |
@@ -698,7 +729,9 @@ interface UploadRowResultDto {
   changes?: { fieldKey: string; oldValue: string | null; newValue: string | null }[];
   errors?: { fieldKey: string | null; code: string; message: string }[];
 }
-// EmployeeDto: missingFromUpload removed; isDeleted/deletionSource/deletedAtUtc/deletedByUploadBatchId (H, S only)
+// EmployeeDto: system.audit fields for all roles; system.lifecycle fields
+// (isDeleted, deletionSource, deletedAtUtc, deletedByUploadBatchId, lastUploadBatchId) for H, S only;
+// system.secret (uploadHash) never.
 ```
 
 ### 9.3 Report contracts
@@ -729,7 +762,7 @@ Envelope `ReportResult<T>` is unchanged. Item shapes are as in revision 3. Addit
 
 - **11.1** Standalone, strict, `OnPush`/zoneless. Lazy routes `/employees`, `/uploads` (8B, H/S), `/reports` (9B), `/admin` (S).
 - **11.2** NgRx SignalStore: `SessionStore`, `EmployeesStore`, `AdminUsersStore` (7), `UploadsStore` (8B), `ReportsStore` (9B).
-- **11.3** Role provider: hardcoded (2 to 4) → `/.auth/me` (5, 6) → `/api/me` (7+). `canWrite` is false for non-`app` fields for all roles.
+- **11.3** Role provider: hardcoded (2 to 4) → `/.auth/me` (5, 6) → `/api/me` (7+). `canWrite` is false for non-`app` fields for all roles. `canRead` resolves via the permission class (incl. `system.<systemClass>`).
 - **11.4** Hardcoded data source (2 to 6, incl. `preferredName`, `nextReviewDate`) → HTTP (7+).
 - **11.5 Admin:** my access (5); users, user detail with privileged-grant warning, role audit (7); access audit (9B).
 - **11.6 Uploads (8B; held feed batches 9A):**
@@ -746,10 +779,10 @@ Envelope `ReportResult<T>` is unchanged. Item shapes are as in revision 3. Addit
 ## 12. AG Grid Strategy
 
 - **12.1 Row model:** client-side with paged loading. Move to Infinite at > about 150k rows / > 5 s / > about 300 MB. SSRM is Enterprise.
-- **12.2 Columns:** hidden columns aren't created. Editable only when `source === 'app'`, the role can write, and the row isn't deleted. Upload columns read-only with a tooltip ("change via upload"). Deleted rows are shown only for H/S with `?includeDeleted`, with a badge "deleted by upload batch N" or "deleted manually".
+- **12.2 Columns:** hidden columns aren't created. Editable only when `source === 'app'`, the role can write, and the row isn't deleted. Upload columns read-only with a tooltip ("change via upload"). Deleted rows are shown only for H/S with `?includeDeleted`, with a badge "deleted by upload batch N" or "deleted manually". (Lifecycle fields are `system.lifecycle`, so V/E never receive them.)
 - **12.3 Validation:** grid inline for app fields (`preferredName` ≤ 100 chars, no formula characters; `nextReviewDate` ≥ hire date, ≤ today + 5 years). Upload validators per template `EMP-v1` run on the server (Phase 2 writes them in shared code, Phase 3 unit-tests them).
 - **12.4** Dirty highlighting, batched save (Q17), `flashCells`, 412 reload; 9B "changed by upload batch N".
-- **12.5 Export:** CSV for all roles (visible columns, escaping) from Phase 2; server CSV reports 9B; xlsx export 9B (lazy `exceljs`); **xlsx import server-side from Phase 8**.
+- **12.5 Export:** CSV for all roles (visible columns, escaping) from Phase 2; server CSV reports 9B; xlsx export 9B (lazy `exceljs`); **xlsx import server-side from Phase 8**. `system.secret` fields are never exportable.
 - **12.6 Enterprise upgrade points:** SSRM, Excel export, range selection/fill handle, clipboard, set filter, grouping/pivot, master/detail, charts. Less pressing since upload fields are read-only (Q13).
 
 ---
@@ -782,7 +815,23 @@ Envelope `ReportResult<T>` is unchanged. Item shapes are as in revision 3. Addit
 
 **`apps/web/src/app/features/`:** `employees/`, `uploads/` (8B; held batches 9A), `reports/` (9B), `admin/`.
 
-**`packages/shared/src/`:** `rbac/`, `fields/` (registry, canonical, hash-spec), `validation/`, `uploads/` (template EMP-v1, limits, thresholds config, error codes), `contracts/`.
+### 13.3 `packages/shared/src/`
+
+```text
+packages/shared/src/
+├── rbac/
+│   ├── roles.ts
+│   ├── permission-matrix.ts   # PermissionClass (upload.*, app.*, system.audit|lifecycle|secret),
+│   │                          # FIELD_PERMISSION_MATRIX, permissionClassOf(), ACTION_PERMISSIONS
+│   └── can.ts
+├── fields/
+│   ├── field-def.ts           # FieldDef, FieldSource, FieldSensitivity, SystemFieldClass
+│   ├── registry.ts            # FIELD_REGISTRY (incl. systemClass on system fields), HASH_VERSION
+│   ├── canonical.ts, hash-spec.ts
+├── validation/
+├── uploads/                   # template EMP-v1, limits, thresholds config, error codes
+└── contracts/
+```
 
 ---
 
@@ -794,13 +843,13 @@ Envelope `ReportResult<T>` is unchanged. Item shapes are as in revision 3. Addit
 | Role assignments real from Phase 5 | Entra-only SQL, procedures, audit, approvals | 5 |
 | Privileged roles | System Admin = HR Admin + role management. Single-actor grants (Q24), audited, UI warning, alerting in backlog | 7 |
 | Transport / CSP / headers | As revision 3 | 4 |
-| Auth / API authorization | Sections 8, 10. Upload fields not writable via API | 5/7 |
+| Auth / API authorization | Sections 8, 10. Upload fields not writable via API. `system.secret` fields never projected | 5/7 |
 | **Mass-deletion protection** | Mandatory Full/Delta declaration; delta never deletes; partial-file guard (< 50% of active → reject); manual typed confirmation above 2%/25; feed held above 2% deletions; full deletion list in the preview; every deletion audited and reversible by re-upload (auto-restore) or manual restore | 8 / 9A |
 | Upload limits / parsing safety | 20 MB, 100k rows, 100 columns, zip-bomb guard, magic bytes, streaming parsers, no macros | 8 |
 | Malware | Defender for Storage; process clean blobs only; quarantine + alert; EICAR test | 8 |
 | Formula injection | Rejected on import; escaped on export | 8 / 2 |
 | Upload data confidentiality | Private containers, MI-only, lifecycle per Q39; previews H/S only | 8 |
-| Change hash | HMAC with Key Vault key; never exposed | 8 |
+| Change hash | HMAC with Key Vault key; registry class `system.secret`; never exposed | 8 |
 | **Feed identity and access** | User-assigned feed MI: Blob Data Reader on `feed-inbox`, Contributor on quarantine/processed, DB EXECUTE on ingestion procs only, no roles. External writer is write-only (SFTP local user or create-only SAS). Missed-delivery and held-batch alerts | 9A |
 | Network | Interim public SQL (Entra-only) through Phase 8A; **8B private endpoints**. `feed-inbox` external path per the 9A decision (SFTP endpoint or SAS over HTTPS) | 5 → 8B → 9A |
 | Integrity | Nightly hash integrity check | 9B |
@@ -855,7 +904,7 @@ Envelope `ReportResult<T>` is unchanged. Item shapes are as in revision 3. Addit
 | 8A | Q38 | Rehash strategy on hash-version change | Lazy | No |
 | 8A | Q44 | HMAC vs plain SHA-256 | HMAC | No |
 | 8A | Q41 (manual part) | Manual deletion-confirmation threshold; partial-file threshold | 2% or 25 rows; < 50% → reject | No |
-| 8A | **Q45 (new)** | Keep manual UI delete/restore, given that the next upload is authoritative and will reverse it? | Keep as override; preview shows the reversal | No |
+| 8A | Q45 | Keep manual UI delete/restore, given that the next upload is authoritative and will reverse it? | Keep as override; preview shows the reversal | No |
 | 8A | Q14 | Temporal tables as defense-in-depth | No | No |
 | 8A | Q16 | Hard purge | No | No |
 | 8B (real-data gate) | Q9 | Salary basis/currency/effective dating | Annual, single currency | **Yes, before real data** |
@@ -870,4 +919,4 @@ Envelope `ReportResult<T>` is unchanged. Item shapes are as in revision 3. Addit
 
 ### Unverified platform assumptions
 
-U1 `rolesSource` timeout · U2 `x-ms-client-principal.userId` = `rolesSource` userId · U3 SWA session about 8 h · U4 Flex Consumption linkable · U5 `CREATE USER ... WITH SID` for MI · U6 non-200 `rolesSource` behavior · U7 SWA proxy body limit ≥ 20 MB · U8 `exceljs` health · U9 Defender scan-result delivery/latency · U10 Flex blob trigger requires Event Grid · **U11 (new):** SFTP local users on Blob Storage support write-only (create) permission without read/list, sufficient for the feed writer; fallback is a create-only SAS.
+U1 `rolesSource` timeout · U2 `x-ms-client-principal.userId` = `rolesSource` userId · U3 SWA session about 8 h · U4 Flex Consumption linkable · U5 `CREATE USER ... WITH SID` for MI · U6 non-200 `rolesSource` behavior · U7 SWA proxy body limit ≥ 20 MB · U8 `exceljs` health · U9 Defender scan-result delivery/latency · U10 Flex blob trigger requires Event Grid · U11 SFTP local users on Blob Storage support write-only (create) permission without read/list, sufficient for the feed writer; fallback is a create-only SAS.
