@@ -24,3 +24,9 @@ yarn-error.log*
 !.vscode/extensions.json
 .DS_Store
 Thumbs.db
+
+# Test output (Vitest, Playwright)
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/

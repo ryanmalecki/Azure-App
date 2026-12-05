@@ -11,32 +11,33 @@
     </span>
     <span class="spacer"></span>
     @if (canEditAny()) {
-      <span class="employees__dirty" aria-live="polite">
+      <span class="employees__dirty" aria-live="polite" data-testid="dirty-count">
         {{ store.dirtyCellCount() }} unsaved change(s)
       </span>
-      <button type="button" (click)="discard()" [disabled]="!store.hasChanges()">Discard</button>
-      <button type="button" class="primary" (click)="save()" [disabled]="!store.hasChanges()">Save</button>
+      <button type="button" data-testid="discard-button" (click)="discard()" [disabled]="!store.hasChanges()">Discard</button>
+      <button type="button" class="primary" data-testid="save-button" (click)="save()" [disabled]="!store.hasChanges()">Save</button>
     }
     @if (canExport()) {
-      <button type="button" (click)="exportCsv()">Export CSV</button>
+      <button type="button" data-testid="export-button" (click)="exportCsv()">Export CSV</button>
     }
   </header>
 
   @if (editError(); as err) {
-    <p class="notice notice--error" role="alert">{{ err }} Press Esc to cancel.</p>
+    <p class="notice notice--error" role="alert" data-testid="edit-error">{{ err }} Press Esc to cancel.</p>
   }
   @if (notice(); as n) {
-    <p class="notice" [class.notice--error]="n.kind === 'error'" role="status" aria-live="polite">
+    <p class="notice" data-testid="notice" [class.notice--error]="n.kind === 'error'" role="status" aria-live="polite">
       {{ n.text }}
       <button type="button" class="link" (click)="notice.set(null)" aria-label="Dismiss message">Dismiss</button>
     </p>
   }
   @if (store.loadError(); as err) {
-    <p class="notice notice--error" role="alert">{{ err }}</p>
+    <p class="notice notice--error" role="alert" data-testid="load-error">{{ err }}</p>
   }
 
   <ag-grid-angular
     class="employees__grid"
+    data-testid="employee-grid"
     [modules]="modules"
     [theme]="theme"
     [rowData]="store.rows()"
