@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { canWrite } from './rbac/can';
 
-// Phase 3 gate demo: deliberately wrong expectation. This PR must be blocked.
+// Phase 3 gate demo: fixed expectation.
 describe('gate demo', () => {
-  it('claims a Viewer can write salary (wrong on purpose)', () => {
-    expect(canWrite(['viewer'], 'salary')).toBe(true);
+  it('a Viewer cannot write salary', () => {
+    expect(canWrite(['viewer'], 'salary')).toBe(false);
   });
 });
