@@ -1,0 +1,22 @@
+{
+  "name": "@emp/shared",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Framework-agnostic Field Registry, RBAC matrix, validators and DTOs shared by apps/web and (Phase 7) apps/api.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "typescript": "~6.0.2",
+    "typescript-eslint": "^8.72.2"
+  }
+}
