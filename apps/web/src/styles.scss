@@ -1,0 +1,45 @@
+/* Global styles. AG Grid cell/header classes live here because grid cells are outside component view encapsulation. */
+
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: #1f2937;
+  background: #f8fafc;
+}
+
+app-root { display: flex; flex-direction: column; height: 100%; }
+
+.shell__header {
+  display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
+  padding: 0.5rem 1rem; background: #1e3a5f; color: #fff;
+}
+.shell__brand { font-weight: 700; }
+.shell__badge {
+  font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em;
+  background: #fde68a; color: #78350f; border-radius: 3px; padding: 0.1rem 0.4rem;
+}
+.shell__nav { display: flex; gap: 0.75rem; }
+.shell__nav a { color: #cbd5e1; text-decoration: none; padding: 0.2rem 0.1rem; }
+.shell__nav a.active, .shell__nav a:hover { color: #fff; border-bottom: 2px solid #93c5fd; }
+.shell__spacer { flex: 1; }
+.shell__user { font-size: 0.85rem; color: #e2e8f0; }
+.shell__main { flex: 1; padding: 1rem; min-height: 0; }
+
+button {
+  font: inherit; font-size: 0.9rem; padding: 0.3rem 0.8rem; border-radius: 4px;
+  border: 1px solid #94a3b8; background: #fff; cursor: pointer;
+}
+button.primary { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.link { border: none; background: none; text-decoration: underline; padding: 0 0.25rem; }
+
+/* Grid: upload-sourced (read-only for every role). */
+.ag-cell.cell-readonly { background-color: #f1f5f9; color: #475569; }
+.ag-header-cell.header-readonly .ag-header-cell-text::after { content: ' \1F512'; font-size: 0.75em; }
+/* Grid: app field the current role cannot edit. */
+.ag-cell.cell-readonly-app { color: #334155; }
+/* Grid: app field the current role can edit. */
+.ag-cell.cell-editable { background-color: #fff; cursor: text; }
+.ag-header-cell.header-editable .ag-header-cell-text::after { content: ' \270E'; font-size: 0.8em; }
+/* Grid: unsaved edit. */
+.ag-cell.cell-dirty { background-color: #fef3c7; box-shadow: inset 3px 0 0 #d97706; font-style: italic; }

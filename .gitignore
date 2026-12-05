@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+out-tsc/
+tmp/
+coverage/
+.angular/
+*.tsbuildinfo
+
+# Logs
+npm-debug.log*
+yarn-error.log*
+
+# Environment / secrets
+.env
+.env.*
+.claude/settings.local.json
+
+# IDEs and OS files
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

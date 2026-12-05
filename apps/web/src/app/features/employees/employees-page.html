@@ -1,0 +1,55 @@
+<section class="employees">
+  <header class="employees__toolbar">
+    <h1>Employees</h1>
+    <span class="employees__hint">
+      Grey columns come from HR uploads and are read-only for every role.
+      @if (canEditAny()) {
+        Preferred name and next review date are editable.
+      } @else {
+        Your role has read-only access.
+      }
+    </span>
+    <span class="spacer"></span>
+    @if (canEditAny()) {
+      <span class="employees__dirty" aria-live="polite">
+        {{ store.dirtyCellCount() }} unsaved change(s)
+      </span>
+      <button type="button" (click)="discard()" [disabled]="!store.hasChanges()">Discard</button>
+      <button type="button" class="primary" (click)="save()" [disabled]="!store.hasChanges()">Save</button>
+    }
+    @if (canExport()) {
+      <button type="button" (click)="exportCsv()">Export CSV</button>
+    }
+  </header>
+
+  @if (editError(); as err) {
+    <p class="notice notice--error" role="alert">{{ err }} Press Esc to cancel.</p>
+  }
+  @if (notice(); as n) {
+    <p class="notice" [class.notice--error]="n.kind === 'error'" role="status" aria-live="polite">
+      {{ n.text }}
+      <button type="button" class="link" (click)="notice.set(null)" aria-label="Dismiss message">Dismiss</button>
+    </p>
+  }
+  @if (store.loadError(); as err) {
+    <p class="notice notice--error" role="alert">{{ err }}</p>
+  }
+
+  <ag-grid-angular
+    class="employees__grid"
+    [modules]="modules"
+    [theme]="theme"
+    [rowData]="store.rows()"
+    [columnDefs]="columnDefs()"
+    [defaultColDef]="defaultColDef"
+    [getRowId]="getRowId"
+    [loading]="store.loading()"
+    [readOnlyEdit]="true"
+    [invalidEditValueMode]="'block'"
+    [stopEditingWhenCellsLoseFocus]="true"
+    [tooltipShowDelay]="300"
+    (gridReady)="onGridReady($event)"
+    (cellEditRequest)="onCellEditRequest($event)"
+    (cellEditingStopped)="onCellEditingStopped()"
+  />
+</section>
